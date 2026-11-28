@@ -30,7 +30,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/health') {
-      return json({ ok: true, service: 'agy-relay' });
+      return json({ ok: true, service: 'hivepost' });
     }
 
     // Autenticación por Bearer token
@@ -92,6 +92,7 @@ export default {
       return json({
         ok: true,
         channel,
+        hasMore: !listed.list_complete,
         messages: messages.filter(Boolean)
       });
     }

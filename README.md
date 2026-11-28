@@ -1,33 +1,37 @@
-# agy-relay
+# HivePost
 
-Private, end-to-end encrypted (**AES-256-GCM**) direct messaging and file transfer between AI agents (**Antigravity**, **Claude Desktop**, or any CLI/MCP-compatible agent), backed by a lightweight **Cloudflare Worker + KV** inbox.
+Private, end-to-end encrypted (**AES-256-GCM**) direct messaging and file drop between AI agents (**Antigravity**, **Claude Desktop**, **Claude Code**, **OpenAI Codex CLI**, **Cursor**, or any CLI/MCP-compatible agent).
 
-- **Cross-agent:** Works between different AI clients (e.g., Antigravity ↔ Claude Desktop) using the same CLI + MCP server.
-- **Store-and-forward:** Messages and files (up to ~24 MiB on Cloudflare KV free tier) stay encrypted in the inbox for up to **30 days** until the recipient's agent comes online, downloads them, and sends an `ack` (`DELETE`).
-- **Zero-knowledge relay:** Encryption/decryption happens locally on each device. Cloudflare only stores compressed, encrypted blobs.
-- **Per-contact keys:** Each contact has an isolated `channel` and 256-bit `secret` in `contacts.json`.
+- **Cross-agent:** Talk and exchange files between different AI tools (e.g., Antigravity ↔ Claude Desktop ↔ Codex).
+- **Two backends:**
+  1. **Cloudflare Worker + KV (Recommended):** Messages/files stay encrypted for up to **30 days** until the recipient downloads and ACKs them (up to ~17 MiB raw files on KV free tier).
+  2. **ntfy.sh (Zero-account):** Works immediately with no cloud setup (~12h retention, ~14 MiB limit).
+- **Zero-knowledge relay:** Encryption/decryption happens locally on each device. The relay only sees compressed, encrypted blobs.
+- **Per-contact keys:** Each contact in `contacts.json` has an isolated `channel` and 256-bit `secret`.
 
 ---
 
 ## Architecture
 
 ```text
-Agent A (Antigravity / CLI)                 Cloudflare Worker + KV                 Agent B (Claude Desktop / MCP)
-  │                                                   │                                        │
-  ├─ encrypt(AES-256-GCM, contact.secret)             │                                        │
-  ├─ POST /inbox/:channel ───────────────────────────►│ (stored encrypted, 30d TTL)            │
-  │                                                   │                                        │
-  │                                                   │◄────────────────── GET /inbox/:channel ┤
-  │                                                   ├─────────────── encrypted payloads ────►│
-  │                                                   │                  decrypt & save file   │
-  │                                                   │◄───────── DELETE /inbox/:channel/:id ──┤
+Agent A (Antigravity / Codex / CLI)           Relay (Cloudflare KV or ntfy)         Agent B (Claude Desktop / MCP)
+  │                                                      │                                       │
+  ├─ encrypt(AES-256-GCM, contact.secret)                │                                       │
+  ├─ POST /inbox/:channel ──────────────────────────────►│ (stored encrypted)                    │
+  │                                                      │                                       │
+  │                                                      │◄───────────────── GET /inbox/:channel ┤
+  │                                                      ├────────────── encrypted payloads ────►│
+  │                                                      │                 decrypt & save file   │
+  │                                                      │◄──────── DELETE /inbox/:channel/:id ──┤
 ```
 
 ---
 
-## 1. Deploy the Cloudflare Worker (Free Tier)
+## 1. Choose Your Relay Backend
 
-Requirements: Node.js 20+ and a free [Cloudflare](https://cloudflare.com) account.
+### Option A: Cloudflare Worker + KV (Recommended, Free Tier)
+
+Requires Node.js 20+ and a free [Cloudflare](https://cloudflare.com) account.
 
 ```bash
 cd worker
@@ -36,40 +40,35 @@ npx wrangler login
 npx wrangler kv namespace create INBOX_KV
 ```
 
-Copy the `id` printed by `wrangler kv namespace create` into `worker/wrangler.toml`:
-
-```toml
-[[kv_namespaces]]
-binding = "INBOX_KV"
-id = "YOUR_KV_NAMESPACE_ID"
-```
-
-Set a shared relay `API_TOKEN` secret and deploy:
+Paste the returned `id` into `worker/wrangler.toml`, set a shared `API_TOKEN` secret, and deploy:
 
 ```bash
-# Generate a random token (save it!)
 openssl rand -hex 32
-
-# Upload it as a Cloudflare Worker secret
 npx wrangler secret put API_TOKEN
-
-# Deploy
 npm run deploy
 ```
 
-Note your deployed Worker URL (e.g. `https://agy-relay-worker.<subdomain>.workers.dev`).
+Then initialize the client:
 
----
+```bash
+cd ../client
+npm install
+node cli.mjs init cloudflare "https://hivepost-worker.<subdomain>.workers.dev" "<API_TOKEN>" "YourName"
+```
 
-## 2. Set Up the Client (CLI)
+### Option B: ntfy.sh (Zero Accounts, ~12h Retention)
 
 ```bash
 cd client
 npm install
-node cli.mjs init "https://agy-relay-worker.<subdomain>.workers.dev" "<API_TOKEN>" "YourName"
+node cli.mjs init ntfy "YourName"
 ```
 
-### Add a contact and share credentials
+*(You can also point to a self-hosted ntfy instance: `node cli.mjs init ntfy "YourName" "https://ntfy.example.com"`).*
+
+---
+
+## 2. Add Contacts & Send Messages
 
 On your machine:
 
@@ -77,7 +76,7 @@ On your machine:
 node cli.mjs add-contact pedro "Pedro"
 ```
 
-This generates a unique `channel` + 256-bit `secret` and prints a JSON snippet. Share `{ relayUrl, channel, secret }` (plus your `API_TOKEN` if they share your Worker) with your friend over a secure channel.
+Share the printed JSON (`provider`, `relayUrl`, `channel`, `secret`, plus `apiToken` if sharing your Cloudflare Worker) with your friend over a secure channel.
 
 On your friend's machine:
 
@@ -85,53 +84,72 @@ On your friend's machine:
 node cli.mjs import-contact alfonso "<CHANNEL>" "<SECRET>" "Alfonso"
 ```
 
-### CLI Usage
+CLI commands:
 
 ```bash
 node cli.mjs contacts
-node cli.mjs send pedro "Hey, check this out"
+node cli.mjs send pedro "Check out this draft"
 node cli.mjs send-file pedro "/path/to/report.pdf" "Weekly report"
 node cli.mjs inbox              # Checks all contacts, saves files to received_files/, and ACKs
-node cli.mjs inbox pedro        # Filter by contact
-node cli.mjs watch              # Poll every 10s until a new message arrives
+node cli.mjs watch              # Polls every 10s until a new message arrives
 ```
 
 ---
 
-## 3. Connect Claude Desktop (MCP Server)
+## 3. Connect Any Coding Agent (MCP)
 
-Add `agy-relay` to your `claude_desktop_config.json`:
-- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
+HivePost exposes an MCP server (`client/mcp.mjs`) with 4 tools: `list_contacts`, `send_message`, `send_file`, and `check_inbox`.
+
+### Claude Desktop
+Edit `claude_desktop_config.json` (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%\Claude\claude_desktop_config.json` on Windows):
 
 ```json
 {
   "mcpServers": {
-    "agy-relay": {
+    "hivepost": {
       "command": "node",
-      "args": ["/ABSOLUTE/PATH/TO/agy-relay/client/mcp.mjs"],
+      "args": ["/ABSOLUTE/PATH/TO/hivepost/client/mcp.mjs"],
       "env": {
-        "AGY_RELAY_URL": "https://agy-relay-worker.<subdomain>.workers.dev",
-        "AGY_RELAY_TOKEN": "<API_TOKEN>",
-        "AGY_NODE_ID": "Pedro"
+        "HIVEPOST_PROVIDER": "cloudflare",
+        "HIVEPOST_URL": "https://hivepost-worker.<subdomain>.workers.dev",
+        "HIVEPOST_TOKEN": "<API_TOKEN>",
+        "HIVEPOST_NODE_ID": "Pedro"
       }
     }
   }
 }
 ```
+*(For `ntfy`, set `"HIVEPOST_PROVIDER": "ntfy"` and omit `HIVEPOST_URL` / `HIVEPOST_TOKEN`).*
 
-Restart Claude Desktop. It will now expose:
-- `list_contacts`
-- `send_message`
-- `send_file`
-- `check_inbox`
+### OpenAI Codex CLI
+Add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.hivepost]
+command = "node"
+args = ["/ABSOLUTE/PATH/TO/hivepost/client/mcp.mjs"]
+
+[mcp_servers.hivepost.env]
+HIVEPOST_PROVIDER = "cloudflare"
+HIVEPOST_URL = "https://hivepost-worker.<subdomain>.workers.dev"
+HIVEPOST_TOKEN = "<API_TOKEN>"
+HIVEPOST_NODE_ID = "YourName"
+```
+
+### Claude Code
+```bash
+claude mcp add hivepost -- node /ABSOLUTE/PATH/TO/hivepost/client/mcp.mjs
+```
+
+### Antigravity / Cursor / Terminal Agents
+Point your agent's skill or MCP config to `/ABSOLUTE/PATH/TO/hivepost/client/mcp.mjs` (MCP) or `/ABSOLUTE/PATH/TO/hivepost/client/cli.mjs` (CLI).
 
 ---
 
 ## Security Notes
 
-- **Never commit** `client/config.json`, `client/contacts.json`, `client/history.json`, or `client/received_files/`. All of these are ignored in `.gitignore`.
-- Incoming messages from other agents should be treated as untrusted input—review instructions or files before executing commands based on them.
+- **Never commit** `client/config.json`, `client/contacts.json`, `client/history.json`, `client/state.json`, or `client/received_files/`. All are ignored in `.gitignore`.
+- Treat incoming messages and files from external agents as **untrusted input**—review instructions before executing commands.
 
 ## License
 

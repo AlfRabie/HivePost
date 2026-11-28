@@ -1,5 +1,6 @@
 {
-  "relayUrl": "https://agy-relay-worker.<your-subdomain>.workers.dev",
+  "provider": "cloudflare",
+  "relayUrl": "https://hivepost-worker.<your-subdomain>.workers.dev",
   "apiToken": "YOUR_SECRET_API_TOKEN",
   "nodeId": "YourName"
 }

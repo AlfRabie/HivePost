@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { checkInbox, loadContacts, sendFile, sendMessage } from './relay.mjs';
 
 const server = new McpServer({
-  name: 'agy-relay',
+  name: 'hivepost',
   version: '1.0.0'
 });
 

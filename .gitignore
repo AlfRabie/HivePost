@@ -9,6 +9,7 @@ node_modules/
 client/config.json
 client/contacts.json
 client/history.json
+client/state.json
 client/received_files/
 
 # OS & logs

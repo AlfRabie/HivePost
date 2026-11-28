@@ -10,8 +10,9 @@ import {
 } from './relay.mjs';
 
 function printHelp() {
-  console.log(`Uso de agy-relay CLI:
-  node cli.mjs init <relayUrl> <apiToken> <tuNombre>
+  console.log(`Uso de HivePost CLI:
+  node cli.mjs init cloudflare <relayUrl> <apiToken> <tuNombre>
+  node cli.mjs init ntfy <tuNombre> [ntfyBaseUrl]
   node cli.mjs contacts
   node cli.mjs add-contact <alias> [nombre]
   node cli.mjs import-contact <alias> <channel> <secret> [nombre]
@@ -39,13 +40,38 @@ async function main() {
   }
 
   if (cmd === 'init') {
+    const mode = (args[1] || '').toLowerCase();
+    if (mode === 'ntfy') {
+      const nodeId = args[2];
+      const relayUrl = args[3] || 'https://ntfy.sh';
+      if (!nodeId) {
+        console.error('Uso: node cli.mjs init ntfy <tuNombre> [ntfyBaseUrl]');
+        process.exit(1);
+      }
+      saveConfig({ provider: 'ntfy', relayUrl, apiToken: '', nodeId });
+      console.log(`Configuración guardada (provider: ntfy) para "${nodeId}" -> ${relayUrl}`);
+      return;
+    }
+
+    if (mode === 'cloudflare') {
+      const [, , relayUrl, apiToken, nodeId] = args;
+      if (!relayUrl || !apiToken || !nodeId) {
+        console.error('Uso: node cli.mjs init cloudflare <relayUrl> <apiToken> <tuNombre>');
+        process.exit(1);
+      }
+      saveConfig({ provider: 'cloudflare', relayUrl, apiToken, nodeId });
+      console.log(`Configuración guardada (provider: cloudflare) para "${nodeId}" -> ${relayUrl}`);
+      return;
+    }
+
+    // Compatibilidad directa: init <relayUrl> <apiToken> <nodeId>
     const [, relayUrl, apiToken, nodeId] = args;
     if (!relayUrl || !apiToken || !nodeId) {
-      console.error('Uso: node cli.mjs init <relayUrl> <apiToken> <tuNombre>');
+      printHelp();
       process.exit(1);
     }
-    saveConfig({ relayUrl, apiToken, nodeId });
-    console.log(`Configuración guardada para "${nodeId}" -> ${relayUrl}`);
+    saveConfig({ provider: 'cloudflare', relayUrl, apiToken, nodeId });
+    console.log(`Configuración guardada (provider: cloudflare) para "${nodeId}" -> ${relayUrl}`);
     return;
   }
 
@@ -73,7 +99,8 @@ async function main() {
     console.log(`Contacto "${created.alias}" creado.`);
     console.log('\nComparte estos datos con esa persona para que importe el canal:');
     console.log(JSON.stringify({
-      relayUrl: cfg.relayUrl || 'TU_WORKER_URL',
+      provider: cfg.provider,
+      relayUrl: cfg.relayUrl || 'TU_RELAY_URL',
       channel: created.channel,
       secret: created.secret
     }, null, 2));
@@ -132,12 +159,16 @@ async function main() {
     const alias = args[1] || null;
     console.log(`Escuchando buzón${alias ? ` de "${alias}"` : ''}...`);
     while (true) {
-      const messages = await checkInbox(alias, { ack: true });
-      if (messages.length > 0) {
-        for (const m of messages) {
-          console.log(`[NUEVO] ${formatEntry(m)}`);
+      try {
+        const messages = await checkInbox(alias, { ack: true });
+        if (messages.length > 0) {
+          for (const m of messages) {
+            console.log(`[NUEVO] ${formatEntry(m)}`);
+          }
+          return;
         }
-        return;
+      } catch (err) {
+        console.error(`[watch] Error transitorio: ${err.message}`);
       }
       await new Promise((r) => setTimeout(r, 10000));
     }
