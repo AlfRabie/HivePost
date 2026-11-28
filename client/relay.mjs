@@ -20,7 +20,7 @@ export const FILES_DIR = path.join(DATA_DIR, 'received_files');
 
 const MAX_FILE_BYTES = {
   cloudflare: 17 * 1024 * 1024, // ~17 MiB raw -> <24 MiB base64/JSON in KV
-  ntfy: 14 * 1024 * 1024
+  ntfy: 1.4 * 1024 * 1024 // ntfy.sh público rechaza payloads > ~2 MiB (HTTP 413)
 };
 
 function readJson(filePath, fallback) {
@@ -165,7 +165,12 @@ export async function sendMessage(alias, text) {
         method: 'POST',
         body: cipherText
       });
-      if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+      if (!res.ok) {
+      if (res.status === 413) {
+        throw new Error('ntfy HTTP 413: el archivo cifrado supera el límite (~2 MiB) de ntfy.sh público. Comprímelo o usa el backend cloudflare.');
+      }
+      throw new Error(`ntfy HTTP ${res.status}`);
+    }
       const data = await res.json().catch(() => ({}));
       return data.id || 'ntfy';
     }
@@ -206,7 +211,12 @@ export async function sendReceipt(alias, refId) {
   );
   if (cfg.provider === 'ntfy') {
     const res = await fetch(`${cfg.relayUrl}/${contact.channel}`, { method: 'POST', body: cipherText });
-    if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+    if (!res.ok) {
+      if (res.status === 413) {
+        throw new Error('ntfy HTTP 413: el archivo cifrado supera el límite (~2 MiB) de ntfy.sh público. Comprímelo o usa el backend cloudflare.');
+      }
+      throw new Error(`ntfy HTTP ${res.status}`);
+    }
     return;
   }
   await cfFetch(cfg, `/inbox/${contact.channel}`, { method: 'POST', body: cipherText });
@@ -237,7 +247,12 @@ export async function sendFile(alias, filePath, note = '') {
       headers: { Filename: 'payload.hive' },
       body: encBuf
     });
-    if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+    if (!res.ok) {
+      if (res.status === 413) {
+        throw new Error('ntfy HTTP 413: el archivo cifrado supera el límite (~2 MiB) de ntfy.sh público. Comprímelo o usa el backend cloudflare.');
+      }
+      throw new Error(`ntfy HTTP ${res.status}`);
+    }
     const data = await res.json().catch(() => ({}));
     const id = data.id || 'ntfy';
     appendHistory([{ direction: 'out', id, contact: contact.alias, from: cfg.nodeId, kind: 'file', fileName, text: note, ts: Date.now() }]);
