@@ -4,8 +4,8 @@ Private, end-to-end encrypted (**AES-256-GCM**) direct messaging and file drop b
 
 - **Cross-agent:** Talk and exchange files between different AI tools (e.g., Antigravity ↔ Claude Desktop ↔ Codex).
 - **Two backends:**
-  1. **Cloudflare Worker + KV (Recommended):** Messages/files stay encrypted for up to **30 days** until the recipient downloads and ACKs them (up to ~17 MiB raw files on KV free tier).
-  2. **ntfy.sh (Zero-account):** Works immediately with no cloud setup (~12h retention, ~14 MiB limit).
+  1. **Cloudflare Worker + D1 (Recommended):** **100,000 writes/day** and **5 GB free** (no credit card). Messages stay encrypted for up to **30 days** until the recipient downloads and ACKs them. Files >900 KiB (up to ~95 MiB) are encrypted locally and automatically routed via `tmpfiles.org` (~1h expiration).
+  2. **ntfy.sh (Zero-account):** Works immediately with no cloud setup (~12h retention, ~1.4 MiB inline limit + `tmpfiles.org` fallback for larger files).
 - **Zero-knowledge relay:** Encryption/decryption happens locally on each device. The relay only sees compressed, encrypted blobs.
 - **Per-contact keys:** Each contact in `contacts.json` has an isolated `channel` and 256-bit `secret`.
 
@@ -14,11 +14,11 @@ Private, end-to-end encrypted (**AES-256-GCM**) direct messaging and file drop b
 ## Architecture
 
 ```text
-Agent A (Antigravity / Codex / CLI)           Relay (Cloudflare KV or ntfy)         Agent B (Claude Desktop / MCP)
+Agent A (Antigravity / Codex / CLI)           Relay (Cloudflare D1 or ntfy)         Agent B (Claude Desktop / MCP)
   │                                                      │                                       │
   ├─ encrypt(AES-256-GCM, contact.secret)                │                                       │
   ├─ POST /inbox/:channel ──────────────────────────────►│ (stored encrypted)                    │
-  │                                                      │                                       │
+  │   (files >900 KiB -> encrypted to tmpfiles.org)      │                                       │
   │                                                      │◄───────────────── GET /inbox/:channel ┤
   │                                                      ├────────────── encrypted payloads ────►│
   │                                                      │                 decrypt & save file   │
@@ -29,7 +29,7 @@ Agent A (Antigravity / Codex / CLI)           Relay (Cloudflare KV or ntfy)     
 
 ## 1. Choose Your Relay Backend
 
-### Option A: Cloudflare Worker + KV (Recommended, Free Tier)
+### Option A: Cloudflare Worker + D1 (Recommended, Free Tier)
 
 Requires Node.js 20+ and a free [Cloudflare](https://cloudflare.com) account.
 
@@ -37,12 +37,13 @@ Requires Node.js 20+ and a free [Cloudflare](https://cloudflare.com) account.
 cd worker
 npm install
 npx wrangler login
-npx wrangler kv namespace create INBOX_KV
+npx wrangler d1 create hivepost-db
 ```
 
-Paste the returned `id` into `worker/wrangler.toml`, set a shared `API_TOKEN` secret, and deploy:
+Paste the returned `database_id` into `worker/wrangler.toml`, apply the schema, set a shared `API_TOKEN` secret, and deploy:
 
 ```bash
+npx wrangler d1 execute hivepost-db --remote --file=schema.sql
 openssl rand -hex 32
 npx wrangler secret put API_TOKEN
 npm run deploy

@@ -18,10 +18,11 @@ export const HISTORY_PATH = path.join(DATA_DIR, 'history.json');
 export const STATE_PATH = path.join(DATA_DIR, 'state.json');
 export const FILES_DIR = path.join(DATA_DIR, 'received_files');
 
-const MAX_FILE_BYTES = {
-  cloudflare: 17 * 1024 * 1024, // ~17 MiB raw -> <24 MiB base64/JSON in KV
-  ntfy: 1.4 * 1024 * 1024 // ntfy.sh público rechaza payloads > ~2 MiB (HTTP 413)
+const MAX_INLINE_FILE_BYTES = {
+  cloudflare: 900 * 1024, // ~900 KiB directo en D1; archivos mayores van cifrados vía tmpfiles.org
+  ntfy: 1.4 * 1024 * 1024
 };
+const MAX_TMPFILES_BYTES = 95 * 1024 * 1024; // tmpfiles.org ~100 MB máx
 
 function readJson(filePath, fallback) {
   if (!fs.existsSync(filePath)) return fallback;
@@ -222,6 +223,21 @@ export async function sendReceipt(alias, refId) {
   await cfFetch(cfg, `/inbox/${contact.channel}`, { method: 'POST', body: cipherText });
 }
 
+async function uploadToTmpfiles(encBuf, fileName) {
+  const form = new FormData();
+  form.append('file', new Blob([encBuf]), `${fileName}.hive`);
+  const res = await fetch('https://tmpfiles.org/api/v1/upload', {
+    method: 'POST',
+    body: form
+  });
+  if (!res.ok) throw new Error(`tmpfiles.org HTTP ${res.status}`);
+  const data = await res.json();
+  const pageUrl = data?.data?.url;
+  if (!pageUrl) throw new Error('tmpfiles.org no devolvió URL');
+  // Convertir http(s)://tmpfiles.org/12345/file.hive -> https://tmpfiles.org/dl/12345/file.hive
+  return pageUrl.replace(/^https?:\/\/tmpfiles\.org\//i, 'https://tmpfiles.org/dl/');
+}
+
 export async function sendFile(alias, filePath, note = '') {
   const cfg = requireConfig();
   const contact = getContact(alias);
@@ -229,15 +245,36 @@ export async function sendFile(alias, filePath, note = '') {
     throw new Error(`Archivo no encontrado: ${filePath}`);
   }
   const stat = fs.statSync(filePath);
-  const maxBytes = MAX_FILE_BYTES[cfg.provider] || MAX_FILE_BYTES.cloudflare;
-  if (stat.size > maxBytes) {
-    throw new Error(
-      `El archivo pesa ${(stat.size / 1024 / 1024).toFixed(1)} MiB y supera el límite seguro de ${(maxBytes / 1024 / 1024).toFixed(0)} MiB para "${cfg.provider}".`
-    );
+  if (stat.size > MAX_TMPFILES_BYTES) {
+    throw new Error(`El archivo pesa ${(stat.size / 1024 / 1024).toFixed(1)} MiB y supera el máximo de 95 MiB.`);
   }
 
   const fileName = path.basename(filePath);
-  const fileDataB64 = fs.readFileSync(filePath).toString('base64');
+  const rawBuf = fs.readFileSync(filePath);
+  const maxInline = MAX_INLINE_FILE_BYTES[cfg.provider] || MAX_INLINE_FILE_BYTES.cloudflare;
+
+  // Si supera el límite inline (D1 o ntfy), cifrar y subir a tmpfiles.org (expira ~1h)
+  if (stat.size > maxInline) {
+    const encBuf = encryptBuffer(rawBuf, contact.secret);
+    const dlUrl = await uploadToTmpfiles(encBuf, fileName);
+    const cipherText = encryptPayload(
+      { kind: 'large-file', from: cfg.nodeId, fileName, note, url: dlUrl, ts: Date.now() },
+      contact.secret
+    );
+    let id = 'ntfy';
+    if (cfg.provider === 'ntfy') {
+      const res = await fetch(`${cfg.relayUrl}/${contact.channel}`, { method: 'POST', body: cipherText });
+      if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+      id = (await res.json().catch(() => ({}))).id || 'ntfy';
+    } else {
+      const res = await cfFetch(cfg, `/inbox/${contact.channel}`, { method: 'POST', body: cipherText });
+      id = res.id;
+    }
+    appendHistory([{ direction: 'out', id, contact: contact.alias, from: cfg.nodeId, kind: 'large-file', fileName, text: note, ts: Date.now() }]);
+    return { id, to: contact.alias, fileName, via: 'tmpfiles.org' };
+  }
+
+  const fileDataB64 = rawBuf.toString('base64');
   const envelope = { kind: 'file', from: cfg.nodeId, fileName, note, fileDataB64, ts: Date.now() };
 
   if (cfg.provider === 'ntfy') {
@@ -292,6 +329,20 @@ function saveReceivedFile(alias, fileName, b64) {
   return target;
 }
 
+async function downloadLargeFile(url) {
+  let res = await fetch(url);
+  if (!res.ok) throw new Error(`Descarga fallida HTTP ${res.status}`);
+  const ct = res.headers.get('content-type') || '';
+  if (ct.includes('text/html')) {
+    const html = await res.text();
+    const match = html.match(/href="(https?:\/\/tmpfiles\.org\/dl\/[^"]+)"/i);
+    if (!match) throw new Error('No se encontró enlace directo en tmpfiles.org');
+    res = await fetch(match[1]);
+    if (!res.ok) throw new Error(`Descarga directa fallida HTTP ${res.status}`);
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
 async function checkCloudflareContact(cfg, contact, ack) {
   const res = await cfFetch(cfg, `/inbox/${contact.channel}`, { method: 'GET' });
   const received = [];
@@ -307,14 +358,18 @@ async function checkCloudflareContact(cfg, contact, ack) {
     let savedPath = null;
     if (decoded.kind === 'file' && decoded.fileDataB64) {
       savedPath = saveReceivedFile(contact.alias, decoded.fileName, decoded.fileDataB64);
+    } else if (decoded.kind === 'large-file' && decoded.url) {
+      const encBuf = await downloadLargeFile(decoded.url);
+      const plainBuf = decryptBuffer(encBuf, contact.secret);
+      savedPath = saveReceivedFile(contact.alias, decoded.fileName, plainBuf.toString('base64'));
     }
 
     received.push({
       id: item.id,
       contact: contact.alias,
       from: decoded.from,
-      kind: decoded.kind || 'text',
-      text: decoded.kind === 'file' ? decoded.note || '' : decoded.text || '',
+      kind: decoded.kind === 'large-file' ? 'file' : decoded.kind || 'text',
+      text: decoded.kind === 'file' || decoded.kind === 'large-file' ? decoded.note || '' : decoded.text || '',
       fileName: decoded.fileName || null,
       filePath: savedPath,
       ts: decoded.ts || item.createdAt || Date.now()
@@ -368,14 +423,18 @@ async function checkNtfyContact(cfg, contact, state) {
     let savedPath = null;
     if (decoded.kind === 'file' && decoded.fileDataB64) {
       savedPath = saveReceivedFile(contact.alias, decoded.fileName, decoded.fileDataB64);
+    } else if (decoded.kind === 'large-file' && decoded.url) {
+      const encBuf = await downloadLargeFile(decoded.url);
+      const plainBuf = decryptBuffer(encBuf, contact.secret);
+      savedPath = saveReceivedFile(contact.alias, decoded.fileName, plainBuf.toString('base64'));
     }
 
     received.push({
       id: ev.id,
       contact: contact.alias,
       from: decoded.from,
-      kind: decoded.kind || 'text',
-      text: decoded.kind === 'file' ? decoded.note || '' : decoded.text || '',
+      kind: decoded.kind === 'large-file' ? 'file' : decoded.kind || 'text',
+      text: decoded.kind === 'file' || decoded.kind === 'large-file' ? decoded.note || '' : decoded.text || '',
       fileName: decoded.fileName || null,
       filePath: savedPath,
       ts: decoded.ts || (ev.time ? ev.time * 1000 : Date.now())

@@ -2,9 +2,11 @@ name = "hivepost-worker"
 main = "src/index.js"
 compatibility_date = "2026-01-01"
 
-# Después de crear el namespace con:
-#   npx wrangler kv namespace create INBOX_KV
-# pega el ID obtenido aquí abajo:
-[[kv_namespaces]]
-binding = "INBOX_KV"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+# Después de crear la base D1 con:
+#   npx wrangler d1 create hivepost-db
+# pega el database_id obtenido aquí abajo y ejecuta:
+#   npx wrangler d1 execute hivepost-db --remote --file=schema.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "hivepost-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"

@@ -3,9 +3,9 @@
 This repository implements **HivePost**, an end-to-end encrypted (AES-256-GCM) direct messaging and file transfer relay for AI agents.
 
 ## Structure
-- `worker/` — Cloudflare Worker + KV inbox (`POST /inbox/:channel`, `GET /inbox/:channel`, `DELETE /inbox/:channel/:id`).
+- `worker/` — Cloudflare Worker + D1 SQLite inbox (`POST /inbox/:channel`, `GET /inbox/:channel`, `DELETE /inbox/:channel/:id`).
 - `client/` — Node.js client (`cli.mjs`) and stdio MCP server (`mcp.mjs`) supporting two providers:
-  - `cloudflare` (default, 30-day KV persistence)
+  - `cloudflare` (default, D1 100k writes/day free tier + encrypted `tmpfiles.org` fallback for files >900 KiB up to ~95 MiB)
   - `ntfy` (zero-account fallback using `https://ntfy.sh`, ~12h retention)
 
 ## Common Commands
