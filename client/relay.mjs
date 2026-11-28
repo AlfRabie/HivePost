@@ -155,26 +155,61 @@ async function cfFetch(cfg, route, options = {}) {
 export async function sendMessage(alias, text) {
   const cfg = requireConfig();
   const contact = getContact(alias);
-  const cipherText = encryptPayload(
-    { kind: 'text', from: cfg.nodeId, text, ts: Date.now() },
-    contact.secret
-  );
 
-  if (cfg.provider === 'ntfy') {
-    const res = await fetch(`${cfg.relayUrl}/${contact.channel}`, {
+  const sendSingle = async (chunkText, kind = 'text', extra = {}) => {
+    const payload = { kind, from: cfg.nodeId, text: chunkText, ts: Date.now(), ...extra };
+    const cipherText = encryptPayload(payload, contact.secret);
+
+    if (cfg.provider === 'ntfy') {
+      const res = await fetch(`${cfg.relayUrl}/${contact.channel}`, {
+        method: 'POST',
+        body: cipherText
+      });
+      if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+      const data = await res.json().catch(() => ({}));
+      return data.id || 'ntfy';
+    }
+
+    const res = await cfFetch(cfg, `/inbox/${contact.channel}`, {
       method: 'POST',
       body: cipherText
     });
-    if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
-    const data = await res.json().catch(() => ({}));
-    return { id: data.id || 'ntfy', to: contact.alias, channel: contact.channel };
+    return res.id;
+  };
+
+  // En ntfy, textos > ~3.5 KB cifrados se convierten en adjunto; partir en chunks seguros
+  if (cfg.provider === 'ntfy' && text.length > 1800) {
+    const chunks = [];
+    for (let i = 0; i < text.length; i += 1800) {
+      chunks.push(text.slice(i, i + 1800));
+    }
+    const ids = [];
+    for (let i = 0; i < chunks.length; i++) {
+      const partText = `[${i + 1}/${chunks.length}] ${chunks[i]}`;
+      ids.push(await sendSingle(partText));
+    }
+    appendHistory([{ direction: 'out', id: ids[0], contact: contact.alias, from: cfg.nodeId, kind: 'text', text, ts: Date.now() }]);
+    return { id: ids[0], to: contact.alias, channel: contact.channel, parts: chunks.length };
   }
 
-  const res = await cfFetch(cfg, `/inbox/${contact.channel}`, {
-    method: 'POST',
-    body: cipherText
-  });
-  return { id: res.id, to: contact.alias, channel: contact.channel };
+  const id = await sendSingle(text);
+  appendHistory([{ direction: 'out', id, contact: contact.alias, from: cfg.nodeId, kind: 'text', text, ts: Date.now() }]);
+  return { id, to: contact.alias, channel: contact.channel };
+}
+
+export async function sendReceipt(alias, refId) {
+  const cfg = requireConfig();
+  const contact = getContact(alias);
+  const cipherText = encryptPayload(
+    { kind: 'receipt', from: cfg.nodeId, refId, text: '✓✓ Leído', ts: Date.now() },
+    contact.secret
+  );
+  if (cfg.provider === 'ntfy') {
+    const res = await fetch(`${cfg.relayUrl}/${contact.channel}`, { method: 'POST', body: cipherText });
+    if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+    return;
+  }
+  await cfFetch(cfg, `/inbox/${contact.channel}`, { method: 'POST', body: cipherText });
 }
 
 export async function sendFile(alias, filePath, note = '') {
@@ -204,7 +239,9 @@ export async function sendFile(alias, filePath, note = '') {
     });
     if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
     const data = await res.json().catch(() => ({}));
-    return { id: data.id || 'ntfy', to: contact.alias, fileName };
+    const id = data.id || 'ntfy';
+    appendHistory([{ direction: 'out', id, contact: contact.alias, from: cfg.nodeId, kind: 'file', fileName, text: note, ts: Date.now() }]);
+    return { id, to: contact.alias, fileName };
   }
 
   const cipherText = encryptPayload(envelope, contact.secret);
@@ -212,6 +249,7 @@ export async function sendFile(alias, filePath, note = '') {
     method: 'POST',
     body: cipherText
   });
+  appendHistory([{ direction: 'out', id: res.id, contact: contact.alias, from: cfg.nodeId, kind: 'file', fileName, text: note, ts: Date.now() }]);
   return { id: res.id, to: contact.alias, fileName };
 }
 

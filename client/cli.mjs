@@ -6,7 +6,8 @@ import {
   loadContacts,
   saveConfig,
   sendFile,
-  sendMessage
+  sendMessage,
+  sendReceipt
 } from './relay.mjs';
 
 function printHelp() {
@@ -19,7 +20,7 @@ function printHelp() {
   node cli.mjs send <alias> "<mensaje>"
   node cli.mjs send-file <alias> "<ruta_archivo>" ["<nota>"]
   node cli.mjs inbox [alias] [--no-ack]
-  node cli.mjs watch [alias]`);
+  node cli.mjs watch [alias] [--loop] [--receipt]`);
 }
 
 function formatEntry(m) {
@@ -156,16 +157,21 @@ async function main() {
   }
 
   if (cmd === 'watch') {
-    const alias = args[1] || null;
-    console.log(`Escuchando buzón${alias ? ` de "${alias}"` : ''}...`);
+    const loop = args.includes('--loop');
+    const receipt = args.includes('--receipt');
+    const alias = args.slice(1).find((a) => !a.startsWith('--')) || null;
+    console.log(`Escuchando buzón${alias ? ` de "${alias}"` : ''}${loop ? ' (modo continuo)' : ''}...`);
     while (true) {
       try {
         const messages = await checkInbox(alias, { ack: true });
         if (messages.length > 0) {
           for (const m of messages) {
             console.log(`[NUEVO] ${formatEntry(m)}`);
+            if (receipt && m.kind !== 'receipt') {
+              await sendReceipt(m.contact, m.id).catch(() => {});
+            }
           }
-          return;
+          if (!loop) return;
         }
       } catch (err) {
         console.error(`[watch] Error transitorio: ${err.message}`);
