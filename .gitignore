@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Cloudflare Wrangler
+.wrangler/
+.dev.vars
+
+# Secrets & local state (NEVER commit)
+client/config.json
+client/contacts.json
+client/history.json
+client/received_files/
+
+# OS & logs
+.DS_Store
+*.log
